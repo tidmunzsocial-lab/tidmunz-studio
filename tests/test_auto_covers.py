@@ -25,7 +25,8 @@ class AutoCoverTests(unittest.TestCase):
         self.assertIn("มฆมานพ", brief)
         self.assertIn("มนุษย์ชาย", brief)
         self.assertIn("ตอนเริ่มต้น", brief)
-        self.assertIn("ไม่เว้นที่ว่าง", cover_design_request(brief))
+        self.assertIn("25–40%", cover_design_request(brief))
+        self.assertIn("ห้ามเกิน 45%", cover_design_request(brief))
         designs = [{"prompt": f"Photorealistic historical Thai film thumbnail concept {i}. "
                                "Cast in the right half of the frame, historical clothing, cinematic."}
                    for i in range(COVER_COUNT)]

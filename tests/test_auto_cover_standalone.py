@@ -56,7 +56,7 @@ def test_references_only_from_early_middle_project_cast(tmp_path):
 
 def test_design_policy_requires_open_eyes_compelling_images_and_no_spoilers():
     request = COVERS.cover_design_request(COVERS.cover_brief(project(), "story"))
-    for rule in ("ลืมตา", "ไม่มีชื่อเรื่อง", "ไม่จืดชืด", "ไม่เว้นที่ว่าง", "ฉากจบ"):
+    for rule in ("ลืมตา", "ไม่มีชื่อเรื่อง", "กระตุ้นความอยากรู้", "25–40%", "ห้ามเกิน 45%", "40% ของความกว้าง", "ฉากจบ"):
         assert rule in request
     assert "FINAL_SPOILER" not in request
 
@@ -88,4 +88,4 @@ def test_versioned_cover_receipts_protect_old_text_baked_images():
     assert 'cover_image_versions' in text
     assert "COVER_RULES_VERSION" in text
     assert "save_cover_only(src, picture)" in text
-    assert "cover_{i:02d}_plain_v2" in text
+    assert "cover_{i:02d}_plain_v4" in text

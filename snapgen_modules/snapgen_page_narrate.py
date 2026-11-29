@@ -8246,12 +8246,12 @@ def _build(g: dict, root: tk.Misc, page: tk.Misc, box: tk.Misc, mode: str = "ima
                         "Absolutely NEVER depict the ending, resolution, climax outcome, final transformation, "
                         "final fate or last scenes. Do not reveal secrets, no spoilers. "
                         "NO TEXT, NO TITLE, NO LETTERS, NO LABELS, NO LOGO, NO WATERMARK, NO TYPOGRAPHY. "
-                        "TITLE-SAFE COMPOSITION OVERRIDES any conflicting concept: cinematic thumbnail, not a film still. Medium-wide or wide shot, character height approximately 35–60% of frame, no close-up or oversized faces. Group important characters off-center and leave roughly one third of the frame on one side as quiet atmospheric background for the user to add title later. Keep faces and important action outside that area. Do not render any text. "
+                        "DISTANT FULL-BODY COMPOSITION IS MANDATORY and OVERRIDES all conflicting concept and reference framing: use ONLY an extreme wide shot or long shot, camera physically far back. Show the entire bodies head to toe, with visible floor beneath feet and generous headroom. The tallest person occupies only 25–40% of image height, hard maximum 45%; no foreground people, knee-up, waist-up, portrait or medium shots, no body cropped by any edge. Environment dominates at least 70% of the canvas. Cluster the small characters off-center, with approximately 40% of image width on one side as quiet atmospheric title space. Keep all faces and key action outside title space. Do not render text. Before returning the image, check scale and zoom out if any person is taller than 45% of the frame. "
                         "Match the character identity, faces and costumes of the original reference sheets; "
                         "no invented people, duplicate characters or extra skin markings."
                     )
                     result = make_image(prompt, refs[:4], source_dir,
-                                        f"cover_{i:02d}_plain_v3", "16:9",
+                                        f"cover_{i:02d}_plain_v4", "16:9",
                                         identity=False, fresh_chat=True)
                     src = Path(str(result))
                     if not src.is_file():

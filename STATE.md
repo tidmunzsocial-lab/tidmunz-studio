@@ -102,3 +102,8 @@
 - Chrome Extension version 1.0.50 is the next source version. No Release or running-app restart was authorized; live Auto was still processing refs, so installed GUI/service-worker verification remains pending until a safe restart.
 - Tests: Python formatting/relay endpoint, Node Chrome-alarm mock and main regression suite (see command outputs).
 - This feature does not guarantee GPT remains actively reasoning between turns; it accurately shows the extension's scheduled attempt to send a same-chat follow-up.
+
+# 2026-11-29 — Cover wide framing V4
+
+- User feedback on actual V3 covers: people still fill nearly the entire image. V4 changes both prompt stages to distant full-body framing (25–40% height, hard maximum 45%, 40% title-safe width). Keeps no text, open eyes, non-spoiler story, red button and versioned receipts.
+- Tests: 499 passed, 61 skipped across four groups; Python compile and diff checks passed. Actual V4 generation not yet verified. Existing V3 job is active; do not interrupt or overwrite it. Separate relay delivery lease experiment is not included.

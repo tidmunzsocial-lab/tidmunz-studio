@@ -49,6 +49,10 @@ def test_five_automated_covers_are_saved_in_project_then_resume_without_api(tmp_
         assert kwargs.get("fresh_chat") is True
         assert "BOTH EYES OPEN" in prompt
         assert "NO TEXT" in prompt
+        assert "25–40% of image height, hard maximum 45%" in prompt
+        assert "head to toe" in prompt
+        assert "40% of image width" in prompt
+        assert "no foreground people" in prompt
         assert "NEVER depict the ending" in prompt
         folder = Path(output_dir)
         assert folder.is_dir()
