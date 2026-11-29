@@ -1396,7 +1396,17 @@ def read_script(path) -> str:
     if path.suffix.lower() == ".docx":
         import xml.etree.ElementTree as ET
         ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
-        root = ET.fromstring(zipfile.ZipFile(path).read("word/document.xml"))
+        import io
+        # Cloud-mounted files may return inconsistent data during random seeks.
+        for attempt in range(3):
+            try:
+                with zipfile.ZipFile(io.BytesIO(path.read_bytes())) as archive:
+                    root = ET.fromstring(archive.read("word/document.xml"))
+                break
+            except (OSError, zipfile.BadZipFile, KeyError, ET.ParseError) as exc:
+                if attempt == 2:
+                    raise RuntimeError("\u0e2d\u0e48\u0e32\u0e19\u0e44\u0e1f\u0e25\u0e4c\u0e1a\u0e17 Word \u0e44\u0e21\u0e48\u0e2a\u0e33\u0e40\u0e23\u0e47\u0e08\u0e2b\u0e25\u0e31\u0e07\u0e25\u0e2d\u0e07\u0e2d\u0e48\u0e32\u0e19\u0e43\u0e2b\u0e21\u0e48 3 \u0e04\u0e23\u0e31\u0e49\u0e07: " + str(path)) from exc
+                time.sleep(0.25 * (attempt + 1))
         paragraphs = ("".join(t.text or "" for t in p.iter(ns + "t")).strip() for p in root.iter(ns + "p"))
         return "\n".join(p for p in paragraphs if p)
     return path.read_text(encoding="utf-8-sig", errors="replace").strip()
@@ -10650,9 +10660,13 @@ def _build(g: dict, root: tk.Misc, page: tk.Misc, box: tk.Misc, mode: str = "ima
             return
         import hashlib
         source_digest = file_digest(source)
+        if video_mode and any(file_digest(p) == source_digest for p in refs):
+            messagebox.showerror("แก้ให้ตรงเรฟ", "รูปเรฟมีภาพช็อตเดิมอยู่ — เลือกเฉพาะเรฟตัวละคร", parent=page)
+            return
         fingerprint = hashlib.sha256(Path(source).read_bytes() + b"".join(
             hashlib.sha256(Path(p).read_bytes()).digest() for p in refs)
-            + json.dumps(record, ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:12]
+            + json.dumps(record, ensure_ascii=False, sort_keys=True).encode()
+            + (b"fresh-reference-only-v1" if video_mode else b"")).hexdigest()[:12]
         name = f"scene_{index + 1:03d}_identity_{fingerprint}"
         state["busy"], state["stop"] = True, False
         for key in ("snapgen_credit_acceptance", "motion_planned_only", "motion_text_only", "snapgen_resubmit_confirmed"):
@@ -10696,9 +10710,9 @@ def _build(g: dict, root: tk.Misc, page: tk.Misc, box: tk.Misc, mode: str = "ima
                 check_stop()
                 images_dir = Path(state["folder"]) / "images"
                 images_dir.mkdir(parents=True, exist_ok=True)
-                capacity = (16 if provider in ("snapgen", "qwen") else 6) - 1
+                capacity = (16 if provider in ("snapgen", "qwen") else 6) - (0 if video_mode else 1)
                 if len(refs) > capacity:
-                    raise ImageProviderError(f"ผู้สร้างรูปนี้รับเรฟตัวละครได้ {capacity} รูปเมื่อรวมรูปฉาก — เลือกเรฟให้น้อยลงก่อนส่ง")
+                    raise ImageProviderError(f"ผู้สร้างรูปนี้รับเรฟตัวละครได้ {capacity} รูป — เลือกเรฟให้น้อยลงก่อนส่ง")
                 repair_targets = [dict(t) for t in targets]
                 for target in repair_targets[:max(0, capacity - len(refs))]:
                     try:
@@ -10716,8 +10730,19 @@ def _build(g: dict, root: tk.Misc, page: tk.Misc, box: tk.Misc, mode: str = "ima
                         log(f"สร้างภาพครอปใบหน้าไม่สำเร็จ จะใช้เรฟเต็มตามปกติ: {exc}")
                 repair_record = ({"targets": repair_targets} if "targets" in record else repair_targets[0])
                 outcome["request_started"] = True
-                out = make_image(scene_prompt(scene), refs, images_dir,
-                                 name, project["aspect"], board=source, identity_repair=repair_record)
+                prompt = scene_prompt(scene)
+                if video_mode:
+                    prompt = (
+                        "Create an image from scratch using the original shot prompt below. "
+                        "Use the attached character references strictly for identity; do not edit or copy "
+                        "any previous shot, reference pose or reference composition. "
+                        "Follow the original prompt for camera, framing, action, setting, all other people "
+                        "and story details. The selected identity references take priority for the corrected characters.\n\n"
+                        + prompt
+                    )
+                out = make_image(prompt, refs, images_dir, name, project["aspect"],
+                                 board=None if video_mode else source, identity_repair=repair_record,
+                                 fresh_chat=video_mode)
                 if scene.get("image") != source or file_digest(source) != source_digest:
                     raise ImageProviderError(f"รูปต้นฉบับเปลี่ยนระหว่างทำงาน — เก็บผลไว้ที่ {out} ยังไม่แทนรูปในโปรเจกต์")
                 scene.setdefault("image_history", []).append({"image": source, "clip": scene.get("clip")})
