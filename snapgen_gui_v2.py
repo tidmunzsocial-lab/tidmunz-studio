@@ -15925,6 +15925,10 @@ def _modernize_snapgen_ui(root):
             elif cls == "Button":
                 text = str(w.cget("text"))
                 t = text.strip()
+                if getattr(w, "_snapgen_cover_red", False) or t == "สร้างหน้าปก":
+                    w.configure(bg="#DC2626", fg="#FFFFFF",
+                                activebackground="#B91C1C", activeforeground="#FFFFFF")
+                    return
                 if hasattr(w, "_audio_quick_tab"):
                     return
                 if hasattr(w, "_audio_storyboard"):
@@ -16285,8 +16289,12 @@ def _modernize_snapgen_ui(root):
                 # Apply saved name/size/position, but keep semantic group color
                 # consistent across every page after palette changes.
                 options.update(bg="#EFF6FF", activebackground="#DBEAFE")
+            if getattr(button, "_snapgen_cover_red", False) or current == "สร้างหน้าปก":
+                options.update(bg="#DC2626", activebackground="#B91C1C")
             try:
                 button.configure(**options)
+                if getattr(button, "_snapgen_cover_red", False) or current == "สร้างหน้าปก":
+                    button.configure(fg="#FFFFFF", activeforeground="#FFFFFF")
                 if any(value.lower() in label for value in history_labels):
                     button.configure(
                         fg="#315A75", activeforeground="#315A75",

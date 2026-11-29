@@ -4593,6 +4593,8 @@ def _build(g: dict, root: tk.Misc, page: tk.Misc, box: tk.Misc, mode: str = "ima
                         if btn.winfo_exists():
                             btn.configure(bg="#DC2626", fg="#FFFFFF",
                                           activebackground="#B91C1C", activeforeground="#FFFFFF")
+                    button._snapgen_cover_red = True
+                    button.bind("<Map>", lambda e, fn=enforce_cover_red: fn(), add="+")
                     button.after(1600, enforce_cover_red)
                 group.grid_columnconfigure(n % columns, weight=1, uniform="buttons")
                 button.bind("<Enter>", lambda e, text=hint: action_hint.set(text))
@@ -8244,13 +8246,13 @@ def _build(g: dict, root: tk.Misc, page: tk.Misc, box: tk.Misc, mode: str = "ima
                         "Absolutely NEVER depict the ending, resolution, climax outcome, final transformation, "
                         "final fate or last scenes. Do not reveal secrets, no spoilers. "
                         "NO TEXT, NO TITLE, NO LETTERS, NO LABELS, NO LOGO, NO WATERMARK, NO TYPOGRAPHY. "
-                        "Use the WHOLE frame for visual impact, no blank side reserved for text. "
+                        "TITLE-SAFE COMPOSITION OVERRIDES any conflicting concept: cinematic thumbnail, not a film still. Medium-wide or wide shot, character height approximately 35–60% of frame, no close-up or oversized faces. Group important characters off-center and leave roughly one third of the frame on one side as quiet atmospheric background for the user to add title later. Keep faces and important action outside that area. Do not render any text. "
                         "Match the character identity, faces and costumes of the original reference sheets; "
                         "no invented people, duplicate characters or extra skin markings."
                     )
                     result = make_image(prompt, refs[:4], source_dir,
-                                        f"cover_{i:02d}_plain_v2", "16:9",
-                                        identity=True, fresh_chat=True)
+                                        f"cover_{i:02d}_plain_v3", "16:9",
+                                        identity=False, fresh_chat=True)
                     src = Path(str(result))
                     if not src.is_file():
                         raise RuntimeError(f"ไม่พบไฟล์ภาพปก {i} หลังสร้าง")
