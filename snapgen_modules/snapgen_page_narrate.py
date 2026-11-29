@@ -1518,6 +1518,18 @@ def bind_auto_context(project, payload, text, references=None):
     return True
 
 
+def identity_repair_targets(record):
+    if not record:
+        return []
+    return [dict(t, references=list(dict.fromkeys(t.get("references") or
+                 ([t["reference"]] if t.get("reference") else []))))
+            for t in record.get("targets", [record]) if t.get("character")]
+
+
+def identity_repair_refs(record):
+    return list(dict.fromkeys(p for t in identity_repair_targets(record) for p in t["references"]))
+
+
 def identity_repair_context_options(scene, context):
     """Prefer characters named for this shot; allow a manual Context choice when none match."""
     characters = {str(c.get("name") or ""): c for c in (context or {}).get("characters", [])
@@ -1594,7 +1606,7 @@ def primary_scene_references(scene, paths, limit):
         raise ImageProviderError("ไม่มีช่องเหลือสำหรับแนบเรฟหลักของฉาก")
     names = [str(name).split("(")[0].strip().casefold() for name in scene.get("characters") or []]
     location = str(scene.get("location") or "").strip().casefold()
-    repair = (scene.get("identity_repair") or {}).get("reference")
+    repairs = identity_repair_refs(scene.get("identity_repair"))
     selected = []
     def add(path):
         if path and path not in selected:
@@ -1603,9 +1615,9 @@ def primary_scene_references(scene, paths, limit):
         for path in paths:
             if reference_character_name(Path(path).stem).casefold() == name:
                 add(path)
-    if repair:
+    for repair in repairs:
         for path in paths:
-            if os.path.normcase(os.path.abspath(str(path))) == os.path.normcase(os.path.abspath(str(repair))):
+            if Path(path).resolve() == Path(repair).resolve():
                 add(path)
     locations = []
     for path in paths:
@@ -4111,11 +4123,13 @@ def _build(g: dict, root: tk.Misc, page: tk.Misc, box: tk.Misc, mode: str = "ima
             owned = {reference_character_name(Path(p).stem).casefold() for _n, p in sheets}
             paths = [str(p) for _n, p in sheets] + [
                 p for p in paths if reference_character_name(Path(p).stem).casefold() not in owned]
-        repaired_ref = (scene.get("identity_repair") or {}).get("reference")
-        if repaired_ref and Path(repaired_ref).is_file():
-            repaired_name = str(scene["identity_repair"].get("character") or "").casefold()
-            paths = [repaired_ref, *(p for p in paths if Path(p).resolve() != Path(repaired_ref).resolve()
-                                    and Path(p).stem.casefold() != repaired_name)]
+        targets = identity_repair_targets(scene.get("identity_repair"))
+        chosen = [p for p in identity_repair_refs(scene.get("identity_repair")) if Path(p).is_file()]
+        if chosen:
+            names = {t["character"].casefold() for t in targets}
+            paths = chosen + [p for p in paths if Path(p).resolve() not in
+                              {Path(r).resolve() for r in chosen}
+                              and reference_character_name(Path(p).stem).casefold() not in names]
         return paths if limit is None else paths[:limit]
 
     def desired_count() -> int:
@@ -4558,7 +4572,7 @@ def _build(g: dict, root: tk.Misc, page: tk.Misc, box: tk.Misc, mode: str = "ima
             ("รูปภาพ", (
                 ("สร้างใหม่", lambda: regenerate_selected(), "สร้างภาพช็อตที่เลือกใหม่จากพรอมต์และเรฟ ใช้เครดิตสร้างรูป"),
                 ("แก้รูปเดิม", lambda: edit_current_selected(), "แก้รายละเอียดจากภาพปัจจุบัน โดยรักษาส่วนที่ไม่ได้สั่งแก้"),
-                ("แก้ให้ตรงเรฟ", lambda: repair_identity_selected(), "เลือกตัวละคร รูปเรฟ และ Context แล้วแก้เฉพาะตัวละครนั้น"),
+                ("แก้ให้ตรงเรฟ", lambda: repair_identity_selected(), "เลือกหลายตัวละครและหลายรูปเรฟ แล้วแก้พร้อมกันในภาพเดียว"),
                 ("พรอมต์ภาพ", lambda: edit_prompt(), "แก้คำสั่งสำหรับสร้างรูปเท่านั้น · บันทึกแล้วเจนรูปใหม่จะสร้างภาพใหม่"),
                 ("GPT ช่วยแก้", lambda: refine_selected(), "มีรูปแล้ว: GPT ดูภาพและแก้แค่ระยะกล้อง ไม่เปลี่ยนสไตล์/ตัวละคร/เนื้อเรื่อง · รูปยังไม่ผ่าน: ซ่อมพรอมป์เดิม · ถามก่อนสร้างรูป"),
                 ("นำเข้ารูป", lambda: use_scene_image(), "เลือกไฟล์รูปสำเร็จมาแทนภาพของช็อตเดียว ไม่เสียเครดิตสร้างรูป"),
@@ -5529,15 +5543,28 @@ def _build(g: dict, root: tk.Misc, page: tk.Misc, box: tk.Misc, mode: str = "ima
         provider = "snapgen" if api_context is not None else image_provider_for(state.get("active_image_stage", "images"))
         if imgmod is None and provider not in ("snapgen", "qwen"):
             raise RuntimeError("ระบบสร้างรูปยังไม่พร้อม")
+        targets = identity_repair_targets(identity_repair)
+        mandatory = identity_repair_refs(identity_repair)
+        if targets and any(not t["references"] for t in targets):
+            raise ImageProviderError("ตัวละครที่เลือกยังไม่มีเรฟ — หยุดก่อนใช้เครดิต")
+        if mandatory:
+            available = {Path(p).resolve() for p in refs if Path(p).is_file()}
+            if any(Path(p).resolve() not in available for p in mandatory):
+                raise ImageProviderError("ยังไม่ได้แนบเรฟที่เลือกสำหรับแก้ตัวละคร — หยุดก่อนใช้เครดิต")
+            capacity = (16 if provider in ("snapgen", "qwen") else 6) - bool(board)
+            if len(mandatory) > capacity:
+                raise ImageProviderError(f"เลือกเรฟเกินจำนวนที่ผู้สร้างรูปรับได้ ({capacity} รูปเมื่อรวมรูปฉาก)")
+            refs = mandatory + [p for p in refs if Path(p).resolve() not in
+                                {Path(r).resolve() for r in mandatory}]
         identity_refs = list(refs)
         if board:
             # Image 1 = this shot's storyboard panel (layout to follow), then identity references.
             refs = [board, *refs] if provider in ("snapgen", "qwen") else [board, *refs][:6]
-        face_reference = (identity_repair or {}).get("face_reference")
         face_ref_limit = 16 if provider in ("snapgen", "qwen") else 6
-        if face_reference and Path(face_reference).is_file() and len(refs) < face_ref_limit:
-            # Keep the complete master for body/outfit, and add its face-focused crop as a separate cue.
-            refs.append(face_reference)
+        for target in targets:
+            face_reference = target.get("face_reference")
+            if face_reference and Path(face_reference).is_file() and len(refs) < face_ref_limit:
+                refs.append(face_reference)
         if provider == "snapgen" and len(refs) > 16:
             raise ImageProviderError("ฉากนี้มีไฟล์เรฟเกิน 16 รูปที่ API รองรับ — หยุดก่อนส่งเพื่อไม่ให้เรฟตัวละครตกหล่น")
         if provider == "qwen" and len(refs) > 16:
@@ -5582,28 +5609,35 @@ def _build(g: dict, root: tk.Misc, page: tk.Misc, box: tk.Misc, mode: str = "ima
                 + "\nDraw a completely NEW scene picture as described above, with its own setting, background, "
                 "lighting, camera angle and action. Do NOT copy the references' standing pose, plain gray background, "
                 "framing or layout, and never output a character reference sheet or a person on a plain backdrop.")
-        if identity_repair:
-            master = Path(identity_repair["reference"]).resolve()
+        for target in targets:
+            master = Path(target["references"][0]).resolve()
+            face_reference = target.get("face_reference")
             number = next((i for i, p in enumerate(refs, 1) if Path(p).resolve() == master), None)
             if number is None or not master.is_file():
                 raise ImageProviderError("ยังไม่ได้แนบเรฟที่เลือกสำหรับแก้ตัวละคร — หยุดก่อนใช้เครดิต")
             face_number = next((i for i, p in enumerate(refs, 1)
                                 if face_reference and Path(p).resolve() == Path(face_reference).resolve()), None)
+            additional = [i for i, p in enumerate(refs, 1) if
+                          Path(p).resolve() in {Path(r).resolve() for r in target["references"][1:]}]
+            if len(additional) != len(target["references"]) - 1:
+                raise ImageProviderError("เรฟที่เลือกแนบไม่ครบ — หยุดก่อนใช้เครดิต")
             prompt += (
-                f"\n\nIDENTITY CORRECTION — highest priority for {identity_repair['character']}: "
+                f"\n\nIDENTITY CORRECTION — highest priority for {target['character']}: "
                 f"Image {number} is the selected MASTER identity reference. Match its exact face, facial structure, "
                 "skin tone, hair/hairline, body proportions and outfit. Correct these features even when they differ "
                 "from the old scene or storyboard; do NOT preserve the incorrect identity in those images. "
                 + ("The GPT-written prompt describes the analyzed framing, placement, action and setting; no old scene or storyboard image is attached. "
                    if fresh_chat else "The old scene/storyboard controls camera, placement, action and setting ONLY. ")
-                + "Preserve other people "
+                + ("Additional identity views for this SAME character: " + ", ".join(f"Image {i}" for i in additional)
+                   + ". Never swap identities. " if additional else "")
+                + "Preserve people not selected for correction "
                 "and unrelated details. Do not copy the master's background or neutral standing pose. "
                 "When assumed visual descriptions in the old prompt/Context conflict with the master, the master wins. "
                 "Keep story-required injuries/transformations only when explicitly specified for this scene.\n"
                 + (f"Image {face_number} is a close crop made directly from the selected master; use it to match the exact face, eyes, nose, mouth, skin detail and hairline. It is the SAME character, not a second reference. Use the full master for body, hair shape and outfit.\n" if face_number else "")
                 +
-                f"Context for this character from THIS project:\n{json.dumps(identity_repair['context'], ensure_ascii=False)}\n"
-                f"User's specific correction: {identity_repair.get('notes') or 'แก้ตัวละครให้ตรงกับรูปเรฟที่เลือก'}")
+                f"Context for this character from THIS project:\n{json.dumps(target['context'], ensure_ascii=False)}\n"
+                f"User's specific correction: {target.get('notes') or 'แก้ตัวละครให้ตรงกับรูปเรฟที่เลือก'}")
         import hashlib
         old = {hashlib.md5(Path(s["image"]).read_bytes()).hexdigest()
                for s in project.get("scenes") or [] if s.get("image") and os.path.isfile(s["image"])}
@@ -10481,72 +10515,124 @@ def _build(g: dict, root: tk.Misc, page: tk.Misc, box: tk.Misc, mode: str = "ima
         pending = (project.get("identity_repairs_pending") or {}).get(str(index)) or scene.get("identity_repair") or {}
         win = tk.Toplevel(page)
         win.title(f"แก้ให้ตรงเรฟ — ช็อต {index + 1}")
-        win.geometry("720x470")
+        win.geometry("800x620")
         win.transient(root)
-        default_character = pending.get("character") if pending.get("character") in names else (
-            names[0] if scene_has_character else "เลือกตัวละคร")
-        character = tk.StringVar(value=default_character)
-        reference = tk.StringVar(value="")
-        hint = "เลือกตัวละครและเรฟที่ถูกต้อง · คงฉากและตัวละครอื่นตามรูปเดิม"
-        if not scene_has_character:
-            hint = "ช็อตนี้ไม่มีชื่อตัวละครตรงกับ Context — เลือกตัวละครจาก Context ด้วยตนเอง"
-        tk.Label(win, text=hint, anchor="w").pack(fill="x", padx=12, pady=8)
+        selected_targets = {t["character"]: t for t in identity_repair_targets(pending) if t["character"] in contexts}
+        names = list(dict.fromkeys(names))
+        character = tk.StringVar(value=next(iter(selected_targets), names[0] if scene_has_character else "เลือกตัวละคร"))
+        chosen_refs = []
+        tk.Label(win, text="เลือกตัวละครทีละคน เพิ่มเรฟได้หลายรูป แล้วแก้พร้อมกันในภาพเดียว", anchor="w").pack(fill="x", padx=12, pady=8)
         menu = ttk.Combobox(win, textvariable=character, values=names, state="readonly")
         menu.pack(fill="x", padx=12)
-        ref_row = tk.Frame(win); ref_row.pack(fill="x", padx=12, pady=8)
-        tk.Entry(ref_row, textvariable=reference).pack(side="left", fill="x", expand=True)
+        ref_label = tk.StringVar(value="")
+        row = tk.Frame(win); row.pack(fill="x", padx=12, pady=5)
+        tk.Label(row, textvariable=ref_label, anchor="w", wraplength=560, justify="left").pack(side="left", fill="x", expand=True)
+        def refresh_refs():
+            ref_label.set(" · ".join(Path(p).name for p in chosen_refs) or "ยังไม่ได้เลือกเรฟ")
         def browse():
-            path = filedialog.askopenfilename(parent=win, title=f"เรฟของ {character.get()}",
+            paths = filedialog.askopenfilenames(parent=win, title=f"เรฟของ {character.get()} (เลือกหลายรูปได้)",
                     initialdir=attachment_folder() or state["folder"],
                     filetypes=[("รูปภาพ", "*.png *.jpg *.jpeg *.webp")])
-            if path:
-                reference.set(path)
-        tk.Button(ref_row, text="เลือกเรฟ…", command=browse).pack(side="left", padx=4)
-        tk.Button(ref_row, text="ดูเรฟ", command=lambda: open_path(reference.get())).pack(side="left")
-        tk.Label(win, text="Context ของตัวละครจากโปรเจกต์นี้ (เรฟที่เลือกมีลำดับสูงกว่ารายละเอียดที่สมมุติ)", anchor="w").pack(fill="x", padx=12)
-        context_box = tk.Text(win, height=9, wrap="word", font=("TkDefaultFont", 9))
-        context_box.pack(fill="both", expand=True, padx=12, pady=4)
-        def character_changed(_event=None):
-            if character.get() not in contexts:
-                context_box.config(state="normal"); context_box.delete("1.0", tk.END)
-                context_box.config(state="disabled")
-                reference.set("")
-                return
-            context_box.config(state="normal"); context_box.delete("1.0", tk.END)
-            context_box.insert("1.0", character_description(contexts[character.get()])
-                               or json.dumps(contexts[character.get()], ensure_ascii=False, indent=2))
-            context_box.config(state="disabled")
-            candidates = match_reference_files(character.get(), attachment_folder())
-            chosen = pending.get("reference") if pending.get("character") == character.get() else None
-            reference.set(chosen if chosen and Path(chosen).is_file() else candidates[0][1] if len(candidates) == 1 else "")
-        menu.bind("<<ComboboxSelected>>", character_changed)
-        character_changed()
-        tk.Label(win, text="เน้นแก้อะไรเพิ่มเติม เช่น ผมต้องเกรียนตามเรฟ ห้ามผมหยิก", anchor="w").pack(fill="x", padx=12)
+            if paths:
+                chosen_refs[:] = list(dict.fromkeys([*chosen_refs, *paths]))
+                refresh_refs()
+        tk.Button(row, text="เพิ่มรูปเรฟ…", command=browse).pack(side="left", padx=4)
+        tk.Button(row, text="ล้างเรฟ", command=lambda: (chosen_refs.clear(), refresh_refs())).pack(side="left")
+        tk.Label(win, text="Context ของตัวละครที่เลือก", anchor="w").pack(fill="x", padx=12)
+        context_box = tk.Text(win, height=5, wrap="word", font=("TkDefaultFont", 9))
+        context_box.pack(fill="x", padx=12, pady=4)
+        tk.Label(win, text="รายละเอียดที่ต้องแก้ของตัวละครนี้", anchor="w").pack(fill="x", padx=12)
         notes = tk.Entry(win); notes.pack(fill="x", padx=12, pady=4)
-        notes.insert(0, pending.get("notes") or "")
-        def accept():
-            if character.get() not in contexts:
-                messagebox.showerror("แก้ให้ตรงเรฟ", "เลือกตัวละครจาก Context ของโปรเจกต์ก่อน", parent=win)
-                return
-            path = Path(reference.get().strip())
-            if not path.is_file() or path.suffix.lower() not in (".png", ".jpg", ".jpeg", ".webp"):
-                messagebox.showerror("แก้ให้ตรงเรฟ", "เลือกไฟล์รูปเรฟของตัวละครก่อน", parent=win)
-                return
-            if path.resolve() == Path(scene["image"]).resolve():
-                messagebox.showerror("แก้ให้ตรงเรฟ", "เลือกเรฟตัวละครแยกจากรูปฉากที่มีปัญหา", parent=win)
-                return
+        tk.Label(win, text="รายการตัวละครที่จะส่งแก้พร้อมกัน (คลิกแถวเพื่อแก้รายการ)", anchor="w").pack(fill="x", padx=12)
+        targets_box = tk.Listbox(win, height=5, exportselection=False)
+        targets_box.pack(fill="both", expand=True, padx=12, pady=4)
+        def refresh_targets():
+            targets_box.delete(0, tk.END)
+            for name, target in selected_targets.items():
+                targets_box.insert(tk.END, f"{name} — {len(target['references'])} รูป: " +
+                                   ", ".join(Path(p).name for p in target["references"]))
+        def character_changed(_event=None):
+            name = character.get()
+            context_box.config(state="normal"); context_box.delete("1.0", tk.END)
+            if name in contexts:
+                context_box.insert("1.0", character_description(contexts[name]) or json.dumps(contexts[name], ensure_ascii=False, indent=2))
+            context_box.config(state="disabled")
+            notes.delete(0, tk.END)
+            previous = selected_targets.get(name, {})
+            candidates = match_reference_files(name, attachment_folder())
+            chosen_refs[:] = previous.get("references") or ([candidates[0][1]] if len(candidates) == 1 else [])
+            notes.insert(0, previous.get("notes") or "")
+            refresh_refs()
+        def add_target():
+            name = character.get()
+            if name not in contexts or not chosen_refs:
+                messagebox.showerror("แก้ให้ตรงเรฟ", "เลือกตัวละครและรูปเรฟก่อนเพิ่มรายการ", parent=win)
+                return False
             try:
                 from PIL import Image
-                with Image.open(path) as ref_image:
-                    ref_image.verify()
-            except Exception:
-                messagebox.showerror("แก้ให้ตรงเรฟ", "เปิดไฟล์เรฟนี้ไม่ได้ เลือกรูปที่สมบูรณ์ก่อนใช้เครดิต", parent=win)
+                paths = []
+                for raw in chosen_refs:
+                    path = Path(raw).resolve()
+                    if not path.is_file() or path.suffix.lower() not in (".png", ".jpg", ".jpeg", ".webp") or path == Path(scene["image"]).resolve():
+                        raise ValueError("เลือกเรฟตัวละครที่เป็นรูปสมบูรณ์ แยกจากรูปฉาก")
+                    with Image.open(path) as img:
+                        img.verify()
+                    paths.append(str(path))
+                other = {p for n,t in selected_targets.items() if n != name for p in t["references"]}
+                if other.intersection(paths):
+                    raise ValueError("รูปเรฟเดียวกันถูกเลือกให้ตัวละครคนอื่นแล้ว")
+            except Exception as exc:
+                messagebox.showerror("แก้ให้ตรงเรฟ", str(exc), parent=win)
+                return False
+            selected_targets[name] = {"character": name, "references": list(dict.fromkeys(paths)),
+                "context": json.loads(json.dumps(contexts[name])), "notes": notes.get().strip()}
+            refresh_targets()
+            return True
+        def pick_target(_event=None):
+            rows = targets_box.curselection()
+            if rows:
+                character.set(list(selected_targets)[rows[0]])
+                character_changed()
+        def remove_target():
+            rows = targets_box.curselection()
+            if rows:
+                removed = list(selected_targets)[rows[0]]
+                selected_targets.pop(removed, None)
+                if character.get() == removed:
+                    character.set("เลือกตัวละคร")
+                    character_changed()
+                refresh_targets()
+        actions = tk.Frame(win); actions.pack(fill="x", padx=12)
+        tk.Button(actions, text="เพิ่ม / อัปเดตตัวละครนี้", command=add_target).pack(side="left")
+        tk.Button(actions, text="นำตัวละครที่เลือกออก", command=remove_target).pack(side="left", padx=5)
+        menu.bind("<<ComboboxSelected>>", character_changed)
+        targets_box.bind("<<ListboxSelect>>", pick_target)
+        character_changed()
+        refresh_targets()
+        def accept():
+            if not selected_targets and not add_target():
                 return
-            record = {"character": character.get(), "reference": str(path.resolve()),
-                      "context": json.loads(json.dumps(contexts[character.get()])), "notes": notes.get().strip()}
+            # Validate all restored records again, before the provider chooser.
+            try:
+                from PIL import Image
+                used = set()
+                for target in selected_targets.values():
+                    if not target["references"]:
+                        raise ValueError("มีตัวละครที่ยังไม่มีเรฟ")
+                    for raw in target["references"]:
+                        path = Path(raw).resolve()
+                        if path == Path(scene["image"]).resolve() or path in used or not path.is_file():
+                            raise ValueError("เรฟหาย ซ้ำ หรือเป็นรูปฉาก — ตรวจรายการตัวละครก่อนส่ง")
+                        with Image.open(path) as img:
+                            img.verify()
+                        used.add(path)
+            except Exception as exc:
+                messagebox.showerror("แก้ให้ตรงเรฟ", str(exc), parent=win)
+                return
+            record = {"targets": list(selected_targets.values())}
             win.destroy()
             repair_identity(index, record)
-        tk.Button(win, text="แก้รูปนี้ — เลือกผู้สร้างรูปในขั้นถัดไป (อาจใช้เครดิต)", command=accept,
+        tk.Button(win, text="แก้ทุกตัวละครในรายการ — เลือกผู้สร้างรูปในขั้นถัดไป (อาจใช้เครดิต)", command=accept,
                   bg="#2563EB", fg="white").pack(fill="x", padx=12, pady=10)
         win.grab_set()
 
@@ -10556,12 +10642,16 @@ def _build(g: dict, root: tk.Misc, page: tk.Misc, box: tk.Misc, mode: str = "ima
             return
         scene = project["scenes"][index]
         source = scene.get("image")
-        if not source or not Path(source).is_file() or not Path(record["reference"]).is_file():
+        targets = identity_repair_targets(record)
+        refs = identity_repair_refs(record)
+        if not source or not Path(source).is_file() or not targets or not refs or any(
+                not t["references"] for t in targets) or any(not Path(p).is_file() for p in refs):
             messagebox.showerror("แก้ให้ตรงเรฟ", "รูปฉากหรือเรฟถูกย้าย/ลบ — เลือกใหม่ก่อนใช้เครดิต", parent=page)
             return
         import hashlib
         source_digest = file_digest(source)
-        fingerprint = hashlib.sha256(Path(source).read_bytes() + Path(record["reference"]).read_bytes()
+        fingerprint = hashlib.sha256(Path(source).read_bytes() + b"".join(
+            hashlib.sha256(Path(p).read_bytes()).digest() for p in refs)
             + json.dumps(record, ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:12]
         name = f"scene_{index + 1:03d}_identity_{fingerprint}"
         state["busy"], state["stop"] = True, False
@@ -10587,10 +10677,10 @@ def _build(g: dict, root: tk.Misc, page: tk.Misc, box: tk.Misc, mode: str = "ima
         start_btn.config(state="disabled", text="⏳ กำลังแก้เรฟ…")
         outcome = {"stage": "", "detail": "", "request_started": False}
         def worker():
-            face_crop_path = None
+            face_crop_paths = []
             try:
                 check_stop()
-                log(f"แก้เรฟช็อต {index + 1}: {record['character']} · {Path(record['reference']).name} · ส่ง Context ตัวละครครบ")
+                log(f"แก้เรฟช็อต {index + 1}: {', '.join(t['character'] for t in targets)} · {len(refs)} รูป · ส่ง Context ตัวละครครบ")
                 provider = image_provider_for("images")
                 provider_labels = VIDEO_AUTO_SCENE_PROVIDER_LABELS if video_mode else IMAGE_PROVIDER_LABELS
                 provider_label = provider_labels.get(provider, provider)
@@ -10606,23 +10696,27 @@ def _build(g: dict, root: tk.Misc, page: tk.Misc, box: tk.Misc, mode: str = "ima
                 check_stop()
                 images_dir = Path(state["folder"]) / "images"
                 images_dir.mkdir(parents=True, exist_ok=True)
-                repair_record = dict(record)
-                try:
-                    import tempfile
-                    from PIL import Image, ImageOps
-                    with Image.open(record["reference"]) as ref_image:
-                        ref_image = ImageOps.exif_transpose(ref_image).convert("RGB")
-                        crop_bottom = max(1, round(ref_image.height * 0.55))
-                        face_crop = ref_image.crop((0, 0, ref_image.width, crop_bottom))
-                    fd, face_crop_path = tempfile.mkstemp(prefix="tidmunz-identity-face-", suffix=".jpg")
-                    os.close(fd)
-                    face_crop.save(face_crop_path, format="JPEG", quality=94)
-                    repair_record["face_reference"] = face_crop_path
-                    log("แนบเรฟเต็มและภาพครอปช่วงใบหน้าจากเรฟเดียวกัน เพื่อช่วยจับรายละเอียดหน้า")
-                except Exception as exc:
-                    log(f"สร้างภาพครอปใบหน้าไม่สำเร็จ จะใช้เรฟเต็มตามปกติ: {exc}")
+                capacity = (16 if provider in ("snapgen", "qwen") else 6) - 1
+                if len(refs) > capacity:
+                    raise ImageProviderError(f"ผู้สร้างรูปนี้รับเรฟตัวละครได้ {capacity} รูปเมื่อรวมรูปฉาก — เลือกเรฟให้น้อยลงก่อนส่ง")
+                repair_targets = [dict(t) for t in targets]
+                for target in repair_targets[:max(0, capacity - len(refs))]:
+                    try:
+                        import tempfile
+                        from PIL import Image, ImageOps
+                        with Image.open(target["references"][0]) as ref_image:
+                            ref_image = ImageOps.exif_transpose(ref_image).convert("RGB")
+                            face_crop = ref_image.crop((0, 0, ref_image.width, max(1, round(ref_image.height * 0.55))))
+                        fd, face_crop_path = tempfile.mkstemp(prefix="tidmunz-identity-face-", suffix=".jpg")
+                        os.close(fd)
+                        face_crop_paths.append(face_crop_path)
+                        face_crop.save(face_crop_path, format="JPEG", quality=94)
+                        target["face_reference"] = face_crop_path
+                    except Exception as exc:
+                        log(f"สร้างภาพครอปใบหน้าไม่สำเร็จ จะใช้เรฟเต็มตามปกติ: {exc}")
+                repair_record = ({"targets": repair_targets} if "targets" in record else repair_targets[0])
                 outcome["request_started"] = True
-                out = make_image(scene_prompt(scene), [record["reference"]], images_dir,
+                out = make_image(scene_prompt(scene), refs, images_dir,
                                  name, project["aspect"], board=source, identity_repair=repair_record)
                 if scene.get("image") != source or file_digest(source) != source_digest:
                     raise ImageProviderError(f"รูปต้นฉบับเปลี่ยนระหว่างทำงาน — เก็บผลไว้ที่ {out} ยังไม่แทนรูปในโปรเจกต์")
@@ -10651,7 +10745,7 @@ def _build(g: dict, root: tk.Misc, page: tk.Misc, box: tk.Misc, mode: str = "ima
                 outcome.update(stage=f"แก้เรฟช็อต {index + 1} ไม่สำเร็จ — ตรวจข้อความ error ก่อนทำต่อ",
                                detail=str(exc)[:240])
             finally:
-                if face_crop_path:
+                for face_crop_path in face_crop_paths:
                     try:
                         Path(face_crop_path).unlink(missing_ok=True)
                     except OSError:
@@ -11304,12 +11398,13 @@ def _build(g: dict, root: tk.Misc, page: tk.Misc, box: tk.Misc, mode: str = "ima
                     continue
                 matches = match_reference_files(name, attachment_folder())
                 refs = [{"label": label, "path": str(Path(path).resolve())} for label, path in matches]
-                previous = pending.get("reference") if pending.get("character") == name else None
-                if previous and Path(previous).is_file() and all(Path(item["path"]).resolve() != Path(previous).resolve() for item in refs):
-                    refs.insert(0, {"label": Path(previous).stem, "path": str(Path(previous).resolve())})
+                previous = next((t for t in identity_repair_targets(pending) if t["character"] == name), {})
+                for previous_ref in reversed(previous.get("references") or []):
+                    if Path(previous_ref).is_file() and all(Path(item["path"]).resolve() != Path(previous_ref).resolve() for item in refs):
+                        refs.insert(0, {"label": Path(previous_ref).stem, "path": str(Path(previous_ref).resolve())})
                 characters.append({"name": name, "context": character_description(context)
                                    or json.dumps(context, ensure_ascii=False, indent=2),
-                                   "notes": pending.get("notes", "") if pending.get("character") == name else "",
+                                   "notes": previous.get("notes", ""),
                                    "references": refs})
             if not characters:
                 raise ValueError("ช็อตนี้ไม่มีตัวละครที่พบใน Context ของโปรเจกต์")

@@ -179,7 +179,63 @@ def check_folding(hidden_tk):
     assert box.pack_slaves() == [settings, run]
 
 
-@pytest.mark.parametrize("check", ["groups", "folding"])
+def check_multi_picker(hidden_tk):
+    import tempfile
+    from tkinter import ttk
+    from PIL import Image
+    tk, root = hidden_tk
+    with tempfile.TemporaryDirectory() as folder:
+        folder = Path(folder)
+        scene, a, a2, b = [folder / n for n in ("scene.png", "front.png", "side.png", "other.png")]
+        for path in (scene, a, a2, b):
+            Image.new("RGB", (30, 40), "blue").save(path)
+        project = {"scenes": [{"image": str(scene), "characters": ["Alice", "Bob"]}],
+                   "context": {"characters": [{"name": "Alice"}, {"name": "Bob"}]}}
+        outputs, errors = [], []
+        choices = iter([(str(a), str(a2)), (str(b),)])
+        scope = dict(vars(N), tk=tk, ttk=ttk, root=root, page=root, video_mode=True,
+            state={"project": project, "busy": False, "folder": str(folder)},
+            table=SimpleNamespace(selection=lambda: ("0",)), sync_auto_context=lambda: None,
+            attachment_folder=lambda: str(folder), repair_identity=lambda i, record: outputs.append((i, record)),
+            filedialog=SimpleNamespace(askopenfilenames=lambda **kw: next(choices)),
+            messagebox=SimpleNamespace(showerror=lambda *a, **kw: errors.append(a),
+                                       showinfo=lambda *a, **kw: errors.append(a)))
+        picker = load(scope, "repair_identity_selected")
+        picker()
+        win = next(w for w in root.winfo_children() if isinstance(w, tk.Toplevel))
+        win.withdraw()
+        def descendants(w):
+            return [c for child in w.winfo_children() for c in [child, *descendants(child)]]
+        widgets = descendants(win)
+        combo = next(w for w in widgets if isinstance(w, ttk.Combobox))
+        buttons = {w.cget("text"): w for w in widgets if isinstance(w, tk.Button)}
+        rows = next(w for w in widgets if isinstance(w, tk.Listbox))
+        browse = next(v for k,v in buttons.items() if k.startswith("เพิ่มรูปเรฟ"))
+        add = next(v for k,v in buttons.items() if k.startswith("เพิ่ม /"))
+        submit = next(v for k,v in buttons.items() if k.startswith("แก้ทุกตัวละคร"))
+        browse.invoke(); add.invoke()
+        assert rows.size() == 1 and "2 รูป" in rows.get(0)
+        combo.set("Bob")
+        combo.event_generate("<<ComboboxSelected>>")
+        root.update()
+        browse.invoke(); add.invoke()
+        assert rows.size() == 2 and "1 รูป" in rows.get(1)
+        submit.invoke()
+        assert not errors, errors
+        assert len(outputs) == 1 and outputs[0][0] == 0
+        targets = outputs[0][1]["targets"]
+        assert [(t["character"], t["references"]) for t in targets] == [
+            ("Alice", [str(a), str(a2)]), ("Bob", [str(b)])]
+        project["scenes"][0]["identity_repair"] = outputs[0][1]
+        picker()
+        restored = next(w for w in root.winfo_children() if isinstance(w, tk.Toplevel))
+        restored.withdraw()
+        rows2 = next(w for w in descendants(restored) if isinstance(w, tk.Listbox))
+        assert rows2.size() == 2
+        restored.destroy()
+
+
+@pytest.mark.parametrize("check", ["groups", "folding", "multi_picker"])
 def test_real_tk_controls_in_isolated_process(check):
     # Keep Tcl interpreters/variables out of the API tests' worker threads.
     result = subprocess.run([sys.executable, "-B", __file__, check], capture_output=True,
@@ -191,6 +247,40 @@ if __name__ == "__main__":
     import tkinter as tk
     root = tk.Tk(); root.withdraw()
     try:
-        {"groups": check_groups, "folding": check_folding}[sys.argv[1]]((tk, root))
+        {"groups": check_groups, "folding": check_folding, "multi_picker": check_multi_picker}[sys.argv[1]]((tk, root))
     finally:
         root.destroy()
+
+
+def test_multi_character_multiple_refs_one_request_and_exact_mapping(tmp_path):
+    scope, _ = batch_scope(tmp_path, 1)
+    current, a, a2, b = [tmp_path / n for n in ("scene.png", "a.png", "a-side.png", "b.png")]
+    for f in (current, a, a2, b):
+        f.write_bytes(f.name.encode())
+    sent = []
+    def generate(prompt, refs, folder, name, aspect, api_context=None):
+        sent.append((prompt, refs))
+        result = folder / "fixed.png"
+        result.write_bytes(b"new output")
+        return str(result)
+    scope["generate_via_snapgen"] = generate
+    make = load(scope, "make_image")
+    record = {"targets": [
+        {"character": "Alice", "references": [str(a), str(a2)], "context": {"name": "Alice"}, "notes": "hair A"},
+        {"character": "Bob", "references": [str(b)], "context": {"name": "Bob"}, "notes": "hair B"},
+    ]}
+    make("old scene", [str(a), str(a2), str(b)], tmp_path, "multi", "16:9", board=str(current), identity_repair=record)
+    assert len(sent) == 1
+    prompt, refs = sent[0]
+    assert refs == [str(current), str(a), str(a2), str(b)]
+    assert "highest priority for Alice: Image 2" in prompt
+    assert "Additional identity views for this SAME character: Image 3" in prompt
+    assert "highest priority for Bob: Image 4" in prompt
+    assert "hair A" in prompt and "hair B" in prompt
+    assert "Preserve people not selected" in prompt
+    with pytest.raises(N.ImageProviderError):
+        make("old scene", [str(a), str(b)], tmp_path, "missing", "16:9", board=str(current), identity_repair=record)
+    assert len(sent) == 1
+    scope["state"]["project"]["scenes"][0]["identity_repair"] = record
+    assert N.identity_repair_refs(record) == [str(a), str(a2), str(b)]
+    assert N.identity_repair_refs({"character":"Alice","reference":str(a)}) == [str(a)]

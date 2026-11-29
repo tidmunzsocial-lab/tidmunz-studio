@@ -107,3 +107,8 @@
 
 - User feedback on actual V3 covers: people still fill nearly the entire image. V4 changes both prompt stages to distant full-body framing (25–40% height, hard maximum 45%, 40% title-safe width). Keeps no text, open eyes, non-spoiler story, red button and versioned receipts.
 - Tests: 499 passed, 61 skipped across four groups; Python compile and diff checks passed. Actual V4 generation not yet verified. Existing V3 job is active; do not interrupt or overwrite it. Separate relay delivery lease experiment is not included.
+
+# 2026-11-29 — Auto multiple identity repair targets
+
+- Desktop Auto repair dialog now accepts multiple named characters and several explicitly assigned references per character, one image request, separate notes, legacy single-target records preserved, all chosen files validated before send. Provider reference limits respected; optional face crops only use remaining capacity.
+- Real Tk picker test and mocked provider mapping pass. Regression: 502 passed, 60 skipped, 2 Tk cleanup warnings, no failures across groups. Not yet installed or verified against live provider. No release requested for this new task.
