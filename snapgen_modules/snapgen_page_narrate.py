@@ -1540,12 +1540,13 @@ def identity_repair_refs(record):
     return list(dict.fromkeys(p for t in identity_repair_targets(record) for p in t["references"]))
 
 
-def identity_repair_context_options(scene, context):
+def identity_repair_context_options(scene, context, include_all=False):
     """Prefer characters named for this shot; allow a manual Context choice when none match."""
     characters = {str(c.get("name") or ""): c for c in (context or {}).get("characters", [])
                    if isinstance(c, dict) and c.get("name")}
     matched = [name for name in (scene.get("characters") or []) if name in characters]
-    return characters, matched or list(characters), bool(matched)
+    names = list(dict.fromkeys([*matched, *characters])) if include_all else (matched or list(characters))
+    return characters, names, bool(matched)
 
 
 def match_reference_files(text: str, folder) -> list:
@@ -5547,7 +5548,7 @@ def _build(g: dict, root: tk.Misc, page: tk.Misc, box: tk.Misc, mode: str = "ima
         return image
 
     def make_image(prompt, refs, out_dir, name, aspect, board=None, identity=False, api_context=None,
-                   grid_template=False, identity_repair=None, fresh_chat=False, parallel_images=False):
+                   grid_template=False, identity_repair=None, fresh_chat=False, parallel_images=False, exact_identity_refs=False):
         imgmod = runtime.get("_imgmod") or g.get("_imgmod")
         project = state["project"]
         provider = "snapgen" if api_context is not None else image_provider_for(state.get("active_image_stage", "images"))
@@ -5566,6 +5567,11 @@ def _build(g: dict, root: tk.Misc, page: tk.Misc, box: tk.Misc, mode: str = "ima
                 raise ImageProviderError(f"เลือกเรฟเกินจำนวนที่ผู้สร้างรูปรับได้ ({capacity} รูปเมื่อรวมรูปฉาก)")
             refs = mandatory + [p for p in refs if Path(p).resolve() not in
                                 {Path(r).resolve() for r in mandatory}]
+        if exact_identity_refs:
+            if board or not mandatory or list(map(lambda p: Path(p).resolve(), refs)) != list(map(lambda p: Path(p).resolve(), mandatory)):
+                raise ImageProviderError("Identity repair requires exactly the selected references, without the previous shot")
+            if len({file_digest(p) for p in refs}) != len(refs):
+                raise ImageProviderError("Duplicate identity reference files")
         identity_refs = list(refs)
         if board:
             # Image 1 = this shot's storyboard panel (layout to follow), then identity references.
@@ -5573,13 +5579,17 @@ def _build(g: dict, root: tk.Misc, page: tk.Misc, box: tk.Misc, mode: str = "ima
         face_ref_limit = 16 if provider in ("snapgen", "qwen") else 6
         for target in targets:
             face_reference = target.get("face_reference")
-            if face_reference and Path(face_reference).is_file() and len(refs) < face_ref_limit:
+            if not exact_identity_refs and face_reference and Path(face_reference).is_file() and len(refs) < face_ref_limit:
                 refs.append(face_reference)
         if provider == "snapgen" and len(refs) > 16:
             raise ImageProviderError("ฉากนี้มีไฟล์เรฟเกิน 16 รูปที่ API รองรับ — หยุดก่อนส่งเพื่อไม่ให้เรฟตัวละครตกหล่น")
         if provider == "qwen" and len(refs) > 16:
             raise ImageProviderError("Qwen รับเรฟได้สูงสุด 16 รูป — หยุดเพื่อไม่ให้เรฟตกหล่น")
         encoded = [base64.b64encode(Path(p).read_bytes()).decode("ascii") for p in refs if Path(p).is_file()]
+        if exact_identity_refs and len(encoded) != len(mandatory):
+            raise ImageProviderError("Selected identity reference count changed before dispatch")
+        if exact_identity_refs:
+            log(f"{name}: exact identity attachments = {len(encoded)}")
         if board:
             prompt += (
                 "\n\nImage 1 is the STORYBOARD PANEL of this shot: follow its composition, camera angle, framing, "
@@ -10518,7 +10528,7 @@ def _build(g: dict, root: tk.Misc, page: tk.Misc, box: tk.Misc, mode: str = "ima
         if not Path(scene.get("image") or "").is_file():
             messagebox.showinfo("แก้ให้ตรงเรฟ", "ช็อตนี้ยังไม่มีรูปให้แก้", parent=page)
             return
-        contexts, names, scene_has_character = identity_repair_context_options(scene, project.get("context"))
+        contexts, names, scene_has_character = identity_repair_context_options(scene, project.get("context"), include_all=video_mode)
         if not names:
             messagebox.showinfo("แก้ให้ตรงเรฟ", "Context ของโปรเจกต์ยังไม่มีรายชื่อตัวละคร", parent=page)
             return
@@ -10531,9 +10541,12 @@ def _build(g: dict, root: tk.Misc, page: tk.Misc, box: tk.Misc, mode: str = "ima
         names = list(dict.fromkeys(names))
         character = tk.StringVar(value=next(iter(selected_targets), names[0] if scene_has_character else "เลือกตัวละคร"))
         chosen_refs = []
+        active_character = [None]
         tk.Label(win, text="เลือกตัวละครทีละคน เพิ่มเรฟได้หลายรูป แล้วแก้พร้อมกันในภาพเดียว", anchor="w").pack(fill="x", padx=12, pady=8)
         menu = ttk.Combobox(win, textvariable=character, values=names, state="readonly")
         menu.pack(fill="x", padx=12)
+        if video_mode:
+            tk.Label(win, text="เรฟที่เลือกจะบันทึกเมื่อสลับตัวละครหรือกดแก้ภาพ ไม่ต้องเพิ่มซ้ำ", anchor="w").pack(fill="x", padx=12)
         ref_label = tk.StringVar(value="")
         row = tk.Frame(win); row.pack(fill="x", padx=12, pady=5)
         tk.Label(row, textvariable=ref_label, anchor="w", wraplength=560, justify="left").pack(side="left", fill="x", expand=True)
@@ -10547,7 +10560,13 @@ def _build(g: dict, root: tk.Misc, page: tk.Misc, box: tk.Misc, mode: str = "ima
                 chosen_refs[:] = list(dict.fromkeys([*chosen_refs, *paths]))
                 refresh_refs()
         tk.Button(row, text="เพิ่มรูปเรฟ…", command=browse).pack(side="left", padx=4)
-        tk.Button(row, text="ล้างเรฟ", command=lambda: (chosen_refs.clear(), refresh_refs())).pack(side="left")
+        def clear_refs():
+            chosen_refs.clear()
+            if video_mode:
+                selected_targets.pop(active_character[0], None)
+                refresh_targets()
+            refresh_refs()
+        tk.Button(row, text="ล้างเรฟ", command=clear_refs).pack(side="left")
         tk.Label(win, text="Context ของตัวละครที่เลือก", anchor="w").pack(fill="x", padx=12)
         context_box = tk.Text(win, height=5, wrap="word", font=("TkDefaultFont", 9))
         context_box.pack(fill="x", padx=12, pady=4)
@@ -10563,18 +10582,27 @@ def _build(g: dict, root: tk.Misc, page: tk.Misc, box: tk.Misc, mode: str = "ima
                                    ", ".join(Path(p).name for p in target["references"]))
         def character_changed(_event=None):
             name = character.get()
+            old_name = active_character[0]
+            if video_mode and old_name and old_name != name and chosen_refs:
+                if not add_target(old_name):
+                    character.set(old_name)
+                    return
+            if video_mode and old_name == name:
+                return
+            active_character[0] = name
             context_box.config(state="normal"); context_box.delete("1.0", tk.END)
             if name in contexts:
                 context_box.insert("1.0", character_description(contexts[name]) or json.dumps(contexts[name], ensure_ascii=False, indent=2))
             context_box.config(state="disabled")
             notes.delete(0, tk.END)
             previous = selected_targets.get(name, {})
-            candidates = match_reference_files(name, attachment_folder())
+            candidates = (character_ref_files(attachment_folder(), [name]) if video_mode and name in contexts
+                          else match_reference_files(name, attachment_folder()))
             chosen_refs[:] = previous.get("references") or ([candidates[0][1]] if len(candidates) == 1 else [])
             notes.insert(0, previous.get("notes") or "")
             refresh_refs()
-        def add_target():
-            name = character.get()
+        def add_target(name=None):
+            name = name or character.get()
             if name not in contexts or not chosen_refs:
                 messagebox.showerror("แก้ให้ตรงเรฟ", "เลือกตัวละครและรูปเรฟก่อนเพิ่มรายการ", parent=win)
                 return False
@@ -10591,6 +10619,23 @@ def _build(g: dict, root: tk.Misc, page: tk.Misc, box: tk.Misc, mode: str = "ima
                 other = {p for n,t in selected_targets.items() if n != name for p in t["references"]}
                 if other.intersection(paths):
                     raise ValueError("รูปเรฟเดียวกันถูกเลือกให้ตัวละครคนอื่นแล้ว")
+                if video_mode:
+                    other_digests = {file_digest(p) for p in other if Path(p).is_file()}
+                    source_digest = file_digest(scene["image"])
+                    seen = set()
+                    unique = []
+                    for path in paths:
+                        digest = file_digest(path)
+                        if digest in other_digests:
+                            raise ValueError("รูปเรฟเดียวกันถูกเลือกให้ตัวละครคนอื่นแล้ว")
+                        if digest == source_digest:
+                            raise ValueError("เลือกเฉพาะเรฟตัวละคร ไม่ใช่รูปช็อตเดิม")
+                        if digest not in seen:
+                            seen.add(digest)
+                            unique.append(path)
+                    paths = unique
+                    chosen_refs[:] = paths
+                    refresh_refs()
             except Exception as exc:
                 messagebox.showerror("แก้ให้ตรงเรฟ", str(exc), parent=win)
                 return False
@@ -10609,6 +10654,8 @@ def _build(g: dict, root: tk.Misc, page: tk.Misc, box: tk.Misc, mode: str = "ima
                 removed = list(selected_targets)[rows[0]]
                 selected_targets.pop(removed, None)
                 if character.get() == removed:
+                    chosen_refs.clear()
+                    active_character[0] = None
                     character.set("เลือกตัวละคร")
                     character_changed()
                 refresh_targets()
@@ -10620,12 +10667,16 @@ def _build(g: dict, root: tk.Misc, page: tk.Misc, box: tk.Misc, mode: str = "ima
         character_changed()
         refresh_targets()
         def accept():
+            if video_mode and chosen_refs and character.get() in contexts:
+                if not add_target():
+                    return
             if not selected_targets and not add_target():
                 return
             # Validate all restored records again, before the provider chooser.
             try:
                 from PIL import Image
                 used = set()
+                used_digests = set()
                 for target in selected_targets.values():
                     if not target["references"]:
                         raise ValueError("มีตัวละครที่ยังไม่มีเรฟ")
@@ -10636,6 +10687,11 @@ def _build(g: dict, root: tk.Misc, page: tk.Misc, box: tk.Misc, mode: str = "ima
                         with Image.open(path) as img:
                             img.verify()
                         used.add(path)
+                        if video_mode:
+                            digest = file_digest(path)
+                            if digest == file_digest(scene["image"]) or digest in used_digests:
+                                raise ValueError("เรฟซ้ำหรือเป็นรูปช็อตเดิม — ตรวจรายการก่อนส่ง")
+                            used_digests.add(digest)
             except Exception as exc:
                 messagebox.showerror("แก้ให้ตรงเรฟ", str(exc), parent=win)
                 return
@@ -10714,7 +10770,10 @@ def _build(g: dict, root: tk.Misc, page: tk.Misc, box: tk.Misc, mode: str = "ima
                 if len(refs) > capacity:
                     raise ImageProviderError(f"ผู้สร้างรูปนี้รับเรฟตัวละครได้ {capacity} รูป — เลือกเรฟให้น้อยลงก่อนส่ง")
                 repair_targets = [dict(t) for t in targets]
-                for target in repair_targets[:max(0, capacity - len(refs))]:
+                if video_mode:
+                    for target in repair_targets:
+                        target.pop("face_reference", None)
+                for target in ([] if video_mode else repair_targets[:max(0, capacity - len(refs))]):
                     try:
                         import tempfile
                         from PIL import Image, ImageOps
@@ -10742,7 +10801,7 @@ def _build(g: dict, root: tk.Misc, page: tk.Misc, box: tk.Misc, mode: str = "ima
                     )
                 out = make_image(prompt, refs, images_dir, name, project["aspect"],
                                  board=None if video_mode else source, identity_repair=repair_record,
-                                 fresh_chat=video_mode)
+                                 fresh_chat=video_mode, exact_identity_refs=video_mode)
                 if scene.get("image") != source or file_digest(source) != source_digest:
                     raise ImageProviderError(f"รูปต้นฉบับเปลี่ยนระหว่างทำงาน — เก็บผลไว้ที่ {out} ยังไม่แทนรูปในโปรเจกต์")
                 scene.setdefault("image_history", []).append({"image": source, "clip": scene.get("clip")})
